@@ -3178,6 +3178,9 @@
   <data name="ViewPageLaunchGameIslandGameplayPauseHotkeyHeader" xml:space="preserve">
     <value>P 键时停</value>
   </data>
+  <data name="ViewPageLaunchGameIslandFilterUdpReportHeader" xml:space="preserve">
+    <value>测试功能</value>
+  </data>
   <data name="ViewPageLaunchGameIslandHideUidHeader" xml:space="preserve">
     <value>隐藏 UID</value>
   </data>

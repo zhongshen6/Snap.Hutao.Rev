@@ -924,6 +924,12 @@
                                         IsOn="{Binding LaunchOptions.GameplayPauseHotkeyEnabled.Value, Mode=TwoWay}"
                                         ToolTipService.ToolTip=""/>
                                     <ToggleSwitch
+                                        Grid.Row="5"
+                                        Grid.Column="2"
+                                        Header="{shuxm:ResourceString Name=ViewPageLaunchGameIslandFilterUdpReportHeader}"
+                                        IsOn="{Binding LaunchOptions.FilterUdpReport.Value, Mode=TwoWay}"
+                                        ToolTipService.ToolTip=""/>
+                                    <ToggleSwitch
                                         x:Name="RedirectCombineEntryToggleSwitch"
                                         Grid.Row="3"
                                         Grid.Column="1"

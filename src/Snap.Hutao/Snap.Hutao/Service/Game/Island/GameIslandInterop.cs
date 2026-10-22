@@ -151,6 +151,8 @@ internal sealed class GameIslandInterop : IGameIslandInterop
         SetFlag(ref flags, 17, options.GamepadEnhancementEnabled.Value);
         SetFlag(ref flags, 18, options.RemoveBlurAndUnderwaterOcclusion.Value);
         SetFlag(ref flags, 19, options.GameplayPauseHotkeyEnabled.Value);
+        // DLL contract: bit 20 (0x00100000) controls FilterUdpReport.
+        SetFlag(ref flags, 20, options.FilterUdpReport.Value);
         return flags;
     }
 

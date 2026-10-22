@@ -149,6 +149,9 @@ internal sealed partial class LaunchOptions : DbStoreOptions, IRestrictedGamePat
     public IObservableProperty<bool> GameplayPauseHotkeyEnabled { get => field ??= CreateProperty(SettingKeys.LaunchGameplayPauseHotkeyEnabled, false); }
 
     [field: MaybeNull]
+    public IObservableProperty<bool> FilterUdpReport { get => field ??= CreateProperty(SettingKeys.LaunchFilterUdpReport, false); }
+
+    [field: MaybeNull]
     public IObservableProperty<bool> RemoveOpenTeamProgress { get => field ??= CreateProperty(SettingKeys.LaunchRemoveOpenTeamProgress, false); }
 
     [field: MaybeNull]

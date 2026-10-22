@@ -124,6 +124,7 @@ internal static class SettingKeys
     public const string LaunchGamepadEnhancementEnabled                  = "Snap::Hutao::Game::Island::GamepadEnhancement::Enabled";
     public const string LaunchRemoveBlurAndUnderwaterOcclusion           = "Snap::Hutao::Game::Island::RemoveBlurAndUnderwaterOcclusion";
     public const string LaunchGameplayPauseHotkeyEnabled                 = "Snap::Hutao::Game::Island::GameplayPauseHotkey::Enabled";
+    public const string LaunchFilterUdpReport                            = "Snap::Hutao::Game::Island::FilterUdpReport";
     public const string LaunchUsingTouchScreen                           = "Snap::Hutao::Game::Island::InputDevice::TouchScreen";
     public const string LaunchForceUsingTouchScreen                      = "Snap::Hutao::Game::Island::InputDevice::TouchScreen::ForceWhenIntegratedTouchPresent";
     public const string LaunchRemoveOpenTeamProgress                     = "Snap::Hutao::Game::Island::OpenTeamProgress::Remove";
