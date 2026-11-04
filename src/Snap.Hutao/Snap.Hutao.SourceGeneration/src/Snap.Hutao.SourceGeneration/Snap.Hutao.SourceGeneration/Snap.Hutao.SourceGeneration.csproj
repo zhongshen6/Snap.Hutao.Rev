@@ -9,6 +9,7 @@
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <Configurations>Debug;Release</Configurations>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 
   <ItemDefinitionGroup>
@@ -28,6 +29,12 @@
     <PackageReference Include="System.Text.Encodings.Web" PrivateAssets="all" Version="9.0.8" />
     <PackageReference Include="System.Text.Json" PrivateAssets="all" Version="9.0.8" />
   </ItemGroup>
+
+  <Target Name="AddGeneratorDependencyTargetPaths" AfterTargets="GetTargetPath">
+    <ItemGroup>
+      <TargetPathWithTargetPlatformMoniker Include="$(TargetDir)Microsoft.Bcl.HashCode.dll" IncludeRuntimeDependency="false" />
+    </ItemGroup>
+  </Target>
 
   <Target Name="AddGenerationTimeReferences" AfterTargets="ResolvePackageDependenciesForBuild">
     <ItemGroup>
