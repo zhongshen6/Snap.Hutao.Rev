@@ -3,6 +3,7 @@
 
 using Snap.Hutao.Core.DependencyInjection.Annotation.HttpClient;
 using Snap.Hutao.Web.Endpoint.Hoyolab;
+using Snap.Hutao.Web.Hoyolab.DataSigning;
 using Snap.Hutao.Web.Request.Builder;
 using Snap.Hutao.Web.Request.Builder.Abstraction;
 using Snap.Hutao.Web.Response;
@@ -26,10 +27,14 @@ internal sealed partial class UserClient : IUserClient
         ArgumentException.ThrowIfNullOrEmpty(user.Aid);
 
         HttpRequestMessageBuilder builder = httpRequestMessageBuilderFactory.Create()
-            .SetRequestUri(apiEndpoints.UserFullInfoQuery(user.Aid))
+            .SetRequestUri(apiEndpoints.CurrentUserFullInfo(user.Aid))
+            .SetUserCookieAndFpHeader(user, CookieType.SToken)
+            .SetHeader("User-Agent", HoyolabOptions.MobileUserAgent)
+            .SetHeader("x-rpc-client_type", "2")
             .SetReferer(apiEndpoints.BbsReferer())
             .Get();
 
+        await builder.SignDataAsync(DataSignAlgorithmVersion.Gen1, SaltType.K2, true).ConfigureAwait(false);
         Response<UserFullInfoWrapper>? resp = await builder
             .SendAsync<Response<UserFullInfoWrapper>>(httpClient, token)
             .ConfigureAwait(false);

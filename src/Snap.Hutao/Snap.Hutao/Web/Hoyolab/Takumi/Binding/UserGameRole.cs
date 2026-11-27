@@ -23,6 +23,7 @@ internal sealed partial class UserGameRole : ObservableObject, IPropertyValuesPr
     public string Nickname { get; set; } = default!;
 
     [JsonPropertyName("level")]
+    [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
     public int Level { get; set; }
 
     [JsonPropertyName("is_chosen")]

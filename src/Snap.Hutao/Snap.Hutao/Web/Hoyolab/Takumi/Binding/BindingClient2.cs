@@ -2,12 +2,14 @@
 // Licensed under the MIT license.
 
 using Snap.Hutao.Core.DependencyInjection.Annotation.HttpClient;
+using Snap.Hutao.Core.Text.Json;
 using Snap.Hutao.Model.Entity;
 using Snap.Hutao.Web.Endpoint.Hoyolab;
 using Snap.Hutao.Web.Hoyolab.DataSigning;
 using Snap.Hutao.Web.Request.Builder;
 using Snap.Hutao.Web.Request.Builder.Abstraction;
 using Snap.Hutao.Web.Response;
+using System.Collections.Immutable;
 using System.Net.Http;
 
 namespace Snap.Hutao.Web.Hoyolab.Takumi.Binding;
@@ -27,18 +29,67 @@ internal sealed partial class BindingClient2
     public async ValueTask<Response<ListWrapper<UserGameRole>>> GetUserGameRolesBySTokenAsync(User user, CancellationToken token = default)
     {
         HttpRequestMessageBuilder builder = httpRequestMessageBuilderFactory.Create()
-            .SetRequestUri(apiEndpoints.AccountGetCookieTokenBySToken())
+            .SetRequestUri(apiEndpoints.UserGameRolesBySToken())
             .SetUserCookieAndFpHeader(user, CookieType.SToken)
+            .SetHeader("x-rpc-client_type", "2")
             .SetReferer(apiEndpoints.AppReferer())
             .Get();
 
-        await builder.SignDataAsync(DataSignAlgorithmVersion.Gen1, SaltType.LK2, true).ConfigureAwait(false);
+        await builder.SignDataAsync(DataSignAlgorithmVersion.Gen1, SaltType.K2, true).ConfigureAwait(false);
 
-        Response<ListWrapper<UserGameRole>>? resp = await builder
-            .SendAsync<Response<ListWrapper<UserGameRole>>>(httpClient, token)
+        Response<JsonElement>? resp = await builder
+            .SendAsync<Response<JsonElement>>(httpClient, token)
             .ConfigureAwait(false);
 
-        return Response.Response.DefaultIfNull(resp);
+        if (resp is null)
+        {
+            return Response.Response.DefaultIfNull<Response<ListWrapper<UserGameRole>>>(null);
+        }
+
+        if (resp.ReturnCode is not 0)
+        {
+            return Response.Response.CloneReturnCodeAndMessage<ListWrapper<UserGameRole>, JsonElement>(resp);
+        }
+
+        if (resp.Data.ValueKind != JsonValueKind.Object || !resp.Data.TryGetProperty("list", out JsonElement list)
+            || list.ValueKind != JsonValueKind.Array)
+        {
+            return new(Response.Response.InternalFailure, SH.ServiceUserProcessCookieRequestUserInfoFailed, null);
+        }
+
+        ImmutableArray<UserGameRole>.Builder roles = ImmutableArray.CreateBuilder<UserGameRole>();
+        foreach (JsonElement item in list.EnumerateArray())
+        {
+            // Filter other games before RegionConverter sees their incompatible region identifiers.
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("game_biz", out JsonElement gameBiz)
+                || gameBiz.ValueKind != JsonValueKind.String || gameBiz.GetString() != "hk4e_cn")
+            {
+                continue;
+            }
+
+            try
+            {
+                if (!item.TryGetProperty("region", out JsonElement region) || region.ValueKind != JsonValueKind.String
+                    || !HoyolabRegex.RegionRegex.IsMatch(region.GetString()!))
+                {
+                    return new(Response.Response.InternalFailure, SH.ServiceUserProcessCookieRequestUserInfoFailed, null);
+                }
+
+                UserGameRole? role = item.Deserialize<UserGameRole>(JsonOptions.Default);
+                if (role is null || string.IsNullOrWhiteSpace(role.GameUid))
+                {
+                    return new(Response.Response.InternalFailure, SH.ServiceUserProcessCookieRequestUserInfoFailed, null);
+                }
+
+                roles.Add(role);
+            }
+            catch (JsonException)
+            {
+                return new(Response.Response.InternalFailure, SH.ServiceUserProcessCookieRequestUserInfoFailed, null);
+            }
+        }
+
+        return new(0, resp.Message, new() { List = roles.ToImmutable() });
     }
 
     public async ValueTask<Response<GameAuthKey>> GenerateAuthenticationKeyAsync(User user, GenAuthKeyData data, CancellationToken token = default)

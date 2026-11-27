@@ -109,6 +109,33 @@ internal sealed partial class Cookie
         return inner.Count <= 0;
     }
 
+    public static Cookie FromLToken(string accountId, string mid, string token, bool isOversea)
+    {
+        Cookie cookie = new() { [LTUID] = accountId, [LTOKEN] = token };
+        if (!isOversea)
+        {
+            // Preserve aliases for existing consumers and clients sharing the database.
+            cookie[LTUID_V2] = accountId;
+            cookie[LTMID_V2] = mid;
+            cookie[LTOKEN_V2] = token;
+        }
+
+        return cookie;
+    }
+
+    public static Cookie FromCookieToken(string accountId, string mid, string token, bool isOversea)
+    {
+        Cookie cookie = new() { [ACCOUNT_ID] = accountId, [COOKIE_TOKEN] = token };
+        if (!isOversea)
+        {
+            cookie[ACCOUNT_ID_V2] = accountId;
+            cookie[ACCOUNT_MID_V2] = mid;
+            cookie[COOKIE_TOKEN_V2] = token;
+        }
+
+        return cookie;
+    }
+
     public bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
     {
         return inner.TryGetValue(key, out value);

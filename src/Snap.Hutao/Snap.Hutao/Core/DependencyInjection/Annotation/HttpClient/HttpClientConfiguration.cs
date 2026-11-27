@@ -34,4 +34,9 @@ internal enum HttpClientConfiguration
     /// HoyoPlay 登录请求配置
     /// </summary>
     XRpc6,
+
+    /// <summary>
+    /// Chinese Passport credential exchange configuration.
+    /// </summary>
+    XRpcPassport,
 }
