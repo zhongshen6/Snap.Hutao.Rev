@@ -96,7 +96,7 @@ internal sealed partial class UserInitializationService : IUserInitializationSer
                 return false;
             }
 
-            lToken = Cookie.FromLToken(accountId, mid, result.LToken, isOversea);
+            lToken = Cookie.FromLToken(accountId, mid, result.LToken);
         }
 
         DateTimeOffset? refreshedAt = null;
@@ -108,7 +108,7 @@ internal sealed partial class UserInitializationService : IUserInitializationSer
                 return false;
             }
 
-            cookieToken = Cookie.FromCookieToken(accountId, mid, result.CookieToken, isOversea);
+            cookieToken = Cookie.FromCookieToken(accountId, mid, result.CookieToken);
             refreshedAt = DateTimeOffset.UtcNow;
         }
 

@@ -147,7 +147,7 @@ internal sealed partial class UserService : IUserService
             return false;
         }
 
-        user.CookieToken = Cookie.FromCookieToken(aid, mid, uidCookieToken.CookieToken, user.IsOversea);
+        user.CookieToken = Cookie.FromCookieToken(aid, mid, uidCookieToken.CookieToken);
         user.CookieTokenLastUpdateTime = DateTimeOffset.UtcNow;
         userRepository.UpdateUser(user);
         return true;

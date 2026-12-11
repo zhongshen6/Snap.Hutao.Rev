@@ -16,4 +16,9 @@ internal enum SaltType
     OSX4,
     OSX6,
     Passport,
+
+    /// <summary>
+    /// Oversea HoYoLAB app-login DS salt (genshin.py / hoyolab-auto getBySToken).
+    /// </summary>
+    APP_LOGIN,
 }

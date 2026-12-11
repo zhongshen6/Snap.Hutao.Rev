@@ -4,7 +4,7 @@
 using CommunityToolkit.Mvvm.Input;
 using Snap.Hutao.Core.Setting;
 using Snap.Hutao.Web.Hutao.HutaoAsAService;
-using Snap.Hutao.Web.Response;
+using Snap.Hutao.Web.Hutao.Response;
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 using System.Globalization;
@@ -33,7 +33,7 @@ internal sealed partial class HutaoAsAService : IHutaoAsAService
     [GeneratedConstructor]
     public partial HutaoAsAService(IServiceProvider serviceProvider);
 
-    public async ValueTask<ObservableCollection<HutaoAnnouncement>> GetHutaoAnnouncementCollectionAsync(CancellationToken token = default)
+    public async ValueTask<ObservableCollection<HutaoAnnouncement>?> GetHutaoAnnouncementCollectionAsync(CancellationToken token = default)
     {
         if (announcements is null)
         {
@@ -49,7 +49,13 @@ internal sealed partial class HutaoAsAService : IHutaoAsAService
 
             ImmutableArray<HutaoAnnouncement> upstream = await upstreamTask.ConfigureAwait(false);
             ImmutableArray<HutaoAnnouncement> custom = await customTask.ConfigureAwait(false);
-            ImmutableArray<HutaoAnnouncement> merged = MergeAnnouncements(custom, upstream);
+            // An empty collection is valid; failed requests must remain retryable.
+            if (upstream.IsDefault && custom.IsDefault)
+            {
+                return null;
+            }
+
+            ImmutableArray<HutaoAnnouncement> merged = MergeAnnouncements(custom.IsDefault ? [] : custom, upstream.IsDefault ? [] : upstream);
             merged = [.. merged.Where(a => !activeExcludedIds.Contains(a.Id))];
 
             foreach (HutaoAnnouncement item in merged)
@@ -139,14 +145,14 @@ internal sealed partial class HutaoAsAService : IHutaoAsAService
         using (IServiceScope scope = serviceScopeFactory.CreateScope())
         {
             HutaoAsAServiceClient hutaoAsAServiceClient = scope.ServiceProvider.GetRequiredService<HutaoAsAServiceClient>();
-            Response<ImmutableArray<HutaoAnnouncement>> response = await hutaoAsAServiceClient.GetAnnouncementListAsync(excludedIds, token).ConfigureAwait(false);
+            HutaoResponse<ImmutableArray<HutaoAnnouncement>> response = await hutaoAsAServiceClient.GetAnnouncementListAsync(excludedIds, token).ConfigureAwait(false);
 
-            if (!ResponseValidator.TryValidate(response, scope.ServiceProvider, out ImmutableArray<HutaoAnnouncement> array))
+            if (response.ReturnCode != 0 || response.Data.IsDefault)
             {
-                return [];
+                return default;
             }
 
-            return [.. array.Where(static a => (string.IsNullOrEmpty(a.Distribution) || a.Distribution == "Snap Hutao") && !IsUpstreamReleaseNotice(a))];
+            return [.. response.Data.Where(static a => (string.IsNullOrEmpty(a.Distribution) || a.Distribution == "Snap Hutao") && !IsUpstreamReleaseNotice(a))];
         }
     }
 
@@ -161,7 +167,7 @@ internal sealed partial class HutaoAsAService : IHutaoAsAService
             using HttpResponseMessage response = await httpClient.GetAsync(CustomAnnouncementEndpoint, source.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                return [];
+                return default;
             }
 
             await using Stream stream = await response.Content.ReadAsStreamAsync(source.Token).ConfigureAwait(false);
@@ -171,20 +177,20 @@ internal sealed partial class HutaoAsAService : IHutaoAsAService
             };
 
             CustomAnnouncementResponse? customResponse = await JsonSerializer.DeserializeAsync<CustomAnnouncementResponse>(stream, options, source.Token).ConfigureAwait(false);
-            if (customResponse is not { ReturnCode: 0, Data: { Count: > 0 } data })
+            if (customResponse is not { ReturnCode: 0, Data: { } data })
             {
-                return [];
+                return default;
             }
 
             return [.. data];
         }
         catch (OperationCanceledException)
         {
-            return [];
+            return default;
         }
         catch
         {
-            return [];
+            return default;
         }
     }
 

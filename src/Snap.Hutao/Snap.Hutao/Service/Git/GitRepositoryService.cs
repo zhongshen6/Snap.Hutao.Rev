@@ -8,6 +8,7 @@ using Snap.Hutao.Core.IO;
 using Snap.Hutao.Core.IO.Http.Proxy;
 using Snap.Hutao.Core.Setting;
 using Snap.Hutao.Service.BackgroundActivity;
+using Snap.Hutao.Service.Metadata;
 using Snap.Hutao.Web.Hutao;
 using Snap.Hutao.Web.Hutao.Response;
 using Snap.Hutao.Web.Response;
@@ -21,15 +22,15 @@ namespace Snap.Hutao.Service.Git;
 [Service(ServiceLifetime.Singleton, typeof(IGitRepositoryService))]
 internal sealed partial class GitRepositoryService : IGitRepositoryService
 {
+    private const string MetadataRepositoryName = "Snap.Metadata";
+    private const string MetadataRepositoryFallbackUrl = "https://github.com/wangdage12/Snap.Metadata.git";
+
     private readonly AsyncKeyedLock<string> repoLock = new();
     private readonly BackgroundActivityOptions backgroundActivityOptions;
     private readonly ILogger<GitRepositoryService> logger;
+    private readonly MetadataOptions metadataOptions;
     private readonly IServiceProvider serviceProvider;
     private readonly ITaskContext taskContext;
-    private static readonly TimeSpan MirrorListRequestTimeout = TimeSpan.FromSeconds(6);
-    private static readonly TimeSpan MirrorProbeConnectTimeout = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan MirrorProbeRequestTimeout = TimeSpan.FromSeconds(6);
-    private const int MirrorListMaxAttempts = 3;
 
     [GeneratedConstructor]
     public partial GitRepositoryService(IServiceProvider serviceProvider);
@@ -43,186 +44,204 @@ internal sealed partial class GitRepositoryService : IGitRepositoryService
         GlobalSettings.SetOwnerValidation(false);
     }
 
-    public async ValueTask<ValueResult<bool, ValueDirectory>> EnsureRepositoryAsync(string name, Action? reportProgress = default)
+    public async ValueTask<ValueResult<bool, ValueDirectory>> EnsureRepositoryAsync(string name, CancellationToken token = default, string? destination = null)
     {
-        if (LocalSetting.Get("Snap::Hutao::Git::Repository::Override", false))
+        if (LocalSetting.Get(MetadataOptions.RepositoryOverrideSetting, false))
         {
             return new(true, Path.GetFullPath(Path.Combine(HutaoRuntime.GetDataRepositoryDirectory(), name)));
         }
 
         using (await repoLock.LockAsync(name).ConfigureAwait(false))
         {
-            ImmutableArray<GitRepository> infos;
-            string directory = Path.GetFullPath(Path.Combine(HutaoRuntime.GetDataRepositoryDirectory(), name));
-            BackgroundActivity.BackgroundActivity activity = GetActivityByName(name);
-
-            await activity.NotifyAsync(taskContext).ConfigureAwait(false);
-            await activity.UpdateAsync(taskContext, SH.ServiceGitRepositoryFetchingMirrorList, false, false, false, true).ConfigureAwait(false);
-
+            ImmutableArray<GitRepository> infos = [];
             using (IServiceScope scope = serviceProvider.CreateScope())
             {
-                ImmutableArray<GitRepository>? fetchedInfos = await TryGetRepositoryInfosAsync(scope.ServiceProvider, name).ConfigureAwait(false);
-                if (fetchedInfos is not { } validInfos)
+                HutaoInfrastructureClient infrastructureClient = scope.ServiceProvider.GetRequiredService<HutaoInfrastructureClient>();
+                bool notifyFailure = destination is null;
+                using CancellationTokenSource queryTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                if (!notifyFailure)
                 {
-                    await activity.UpdateAsync(taskContext, SH.ServiceGitRepositoryOperationFailed, false, true, false, false).ConfigureAwait(false);
-                    return new(false, default);
+                    queryTimeout.CancelAfter(TimeSpan.FromSeconds(5));
                 }
 
-                infos = validInfos;
+                try
+                {
+                    HutaoResponse<ImmutableArray<GitRepository>> response = await infrastructureClient.GetGitRepositoryAsync(name, queryTimeout.Token, notifyFailure).ConfigureAwait(false);
+                    bool valid = notifyFailure
+                        ? ResponseValidator.TryValidate(response, scope.ServiceProvider, out infos)
+                        : ResponseValidator.TryValidateWithoutUINotification(response, out infos);
+                    if (!valid)
+                    {
+                        infos = [];
+                    }
+                }
+                catch (OperationCanceledException) when (!notifyFailure && !token.IsCancellationRequested)
+                {
+                    logger.LogDebug("Metadata Git URLs could not be queried in time.");
+                }
             }
 
-            bool failed = false;
+            token.ThrowIfCancellationRequested();
+            if (name == MetadataRepositoryName)
+            {
+                GitRepository? localPrimary = TryGetLocalOrigin(metadataOptions.GitDirectory);
+                GitRepository? localFallback = TryGetLocalOrigin(metadataOptions.AlternateGitDirectory);
+                IEnumerable<GitRepository> candidates = infos
+                    .Where(static repository => IsGitHttpUrl(repository.HttpsUrl))
+                    .Concat(new[] { localPrimary, localFallback }.OfType<GitRepository>());
+                if (!candidates.Any())
+                {
+                    Uri fallbackUrl = new(MetadataRepositoryFallbackUrl);
+                    candidates = new[]
+                    {
+                        new GitRepository
+                        {
+                            Name = MetadataRepositoryName,
+                            HttpsUrl = fallbackUrl,
+                            WebUrl = fallbackUrl,
+                            Type = GitRepositoryType.Public,
+                            Branch = "main",
+                        },
+                    };
+                }
+
+                infos = [.. candidates.DistinctBy(static repository => (repository.HttpsUrl, repository.Branch))];
+            }
+
+            if (infos.IsDefaultOrEmpty)
+            {
+                return new(false, default);
+            }
+
+            string directory = Path.GetFullPath(destination ?? Path.Combine(HutaoRuntime.GetDataRepositoryDirectory(), name));
+            BackgroundActivity.BackgroundActivity activity = GetActivityByName(name);
+            // Metadata refresh owns the activity's end state when Git is used as a fallback.
+            bool ownsActivity = destination is null;
+
             bool succeeded = false;
             List<Exception> exceptions = [];
             try
             {
-                await activity.UpdateAsync(taskContext, SH.ServiceBackgroundActivityDefaultDescription, false, false, false, false).ConfigureAwait(false);
+                if (ownsActivity)
+                {
+                    await activity.UpdateAsync(taskContext, SH.ServiceBackgroundActivityDefaultDescription, false, false, true, true, 0).ConfigureAwait(false);
+                    await activity.NotifyAsync(taskContext).ConfigureAwait(false);
+                }
 
                 foreach (GitRepository info in RepositoryAffinity.Sort(infos))
                 {
-                    if (!await ProbeRepositoryAsync(activity, info).ConfigureAwait(false))
+                    token.ThrowIfCancellationRequested();
+                    // Skip unreachable mirrors before entering the native Git transfer.
+                    if (!await ProbeRepositoryAsync(activity, info, token).ConfigureAwait(false))
                     {
                         continue;
                     }
 
                     try
                     {
+                        ValueResult<bool, ValueDirectory> result = EnsureRepository(activity, directory, info, false, token);
+                        succeeded = true;
+                        return result;
+                    }
+                    catch (Exception first) when (!token.IsCancellationRequested)
+                    {
+                        logger.LogWarning(first, "Failed to update repository in {Directory}", directory);
+                        exceptions.Add(first);
                         try
                         {
-                            ValueResult<bool, ValueDirectory> ensuredRepository = EnsureRepository(activity, directory, info, false, reportProgress);
+                            ValueResult<bool, ValueDirectory> result = EnsureRepository(activity, directory, info, true, token);
                             succeeded = true;
-                            return ensuredRepository;
+                            return result;
                         }
-                        catch (Exception first)
+                        catch (Exception second) when (!token.IsCancellationRequested)
                         {
-                            logger.LogWarning(first, "[Metadata] Failed to update existing repository, fallback to reclone: Directory={Directory}, Url={Url}", directory, info.HttpsUrl.OriginalString);
-                            exceptions.Add(first);
-
-                            ValueResult<bool, ValueDirectory> ensuredRepository = EnsureRepository(activity, directory, info, true, reportProgress);
-                            succeeded = true;
-                            return ensuredRepository;
+                            exceptions.Add(second);
                         }
-                    }
-                    catch (Exception second)
-                    {
-                        exceptions.Add(second);
                     }
                 }
-            }
-            catch (Exception)
-            {
-                failed = true;
-                throw;
             }
             finally
             {
-                if (!failed && succeeded)
+                if (ownsActivity)
                 {
+                    await activity.UpdateAsync(taskContext,
+                        succeeded ? SH.ServiceGitRepositoryOperationCompleted : SH.ServiceGitRepositoryOperationFailed,
+                        succeeded, !succeeded, false, false, succeeded ? 1 : 0).ConfigureAwait(false);
                     await activity.NotifyAsync(taskContext).ConfigureAwait(false);
-                    await activity.UpdateAsync(taskContext, SH.ServiceGitRepositoryOperationCompleted, true, false, false, false).ConfigureAwait(false);
                 }
             }
 
-            await activity.NotifyAsync(taskContext).ConfigureAwait(false);
-            await activity.UpdateAsync(taskContext, SH.ServiceGitRepositoryOperationFailed, false, true, false, false).ConfigureAwait(false);
             throw new GitRepositoryException(SH.ServiceGitRepositoryOperationFailed, exceptions);
         }
     }
 
-    private async ValueTask<ImmutableArray<GitRepository>?> TryGetRepositoryInfosAsync(IServiceProvider scopedServiceProvider, string name)
-    {
-        HutaoInfrastructureClient infrastructureClient = scopedServiceProvider.GetRequiredService<HutaoInfrastructureClient>();
-
-        for (int attempt = 1; attempt <= MirrorListMaxAttempts; attempt++)
-        {
-            try
-            {
-                using CancellationTokenSource timeoutCts = new(MirrorListRequestTimeout);
-                HutaoResponse<ImmutableArray<GitRepository>> response = await infrastructureClient.GetGitRepositoryAsync(name, timeoutCts.Token).ConfigureAwait(false);
-
-                if (ResponseValidator.TryValidateWithoutUINotification(response, scopedServiceProvider, out ImmutableArray<GitRepository> infos))
-                {
-                    if (attempt > 1)
-                    {
-                        logger.LogInformation("[Metadata] Repository mirror list recovered: Name={Name}, Attempt={Attempt}", name, attempt);
-                    }
-
-                    return infos;
-                }
-
-                logger.LogWarning("[Metadata] Repository mirror list request returned invalid response: Name={Name}, Attempt={Attempt}/{MaxAttempts}, ReturnCode={ReturnCode}, Message={Message}",
-                    name,
-                    attempt,
-                    MirrorListMaxAttempts,
-                    response.ReturnCode,
-                    response.Message);
-            }
-            catch (OperationCanceledException ex)
-            {
-                logger.LogWarning(ex, "[Metadata] Repository mirror list request timed out: Name={Name}, Attempt={Attempt}/{MaxAttempts}, RequestTimeout={RequestTimeout}s",
-                    name,
-                    attempt,
-                    MirrorListMaxAttempts,
-                    MirrorListRequestTimeout.TotalSeconds);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "[Metadata] Repository mirror list request failed: Name={Name}, Attempt={Attempt}/{MaxAttempts}",
-                    name,
-                    attempt,
-                    MirrorListMaxAttempts);
-            }
-        }
-
-        logger.LogError("[Metadata] Repository mirror list request exhausted retries: Name={Name}, Attempts={Attempts}", name, MirrorListMaxAttempts);
-        return default;
-    }
-
-    private async ValueTask<bool> ProbeRepositoryAsync(BackgroundActivity.BackgroundActivity activity, GitRepository info)
+    private async ValueTask<bool> ProbeRepositoryAsync(BackgroundActivity.BackgroundActivity activity, GitRepository info, CancellationToken token)
     {
         string probeUrl = $"{info.HttpsUrl.OriginalString.TrimEnd('/')}/info/refs?service=git-upload-pack";
-        logger.LogInformation("[Metadata] Probing repository mirror: Url={Url}", probeUrl);
-        activity.Update(taskContext, $"{SH.ServiceGitRepositoryProbingMirror}: {info.Name}", false, false, false, true);
+        activity.Update(taskContext, $"{SH.ServiceGitRepositoryProbingMirror}: {info.Name}", false, false, true, true, token: token);
+        using SocketsHttpHandler handler = new()
+        {
+            UseProxy = true,
+            Proxy = HttpProxyUsingSystemProxy.Instance,
+            ConnectTimeout = TimeSpan.FromSeconds(3),
+        };
+        using HttpClient client = new(handler) { Timeout = TimeSpan.FromSeconds(6) };
+        using HttpRequestMessage request = new(HttpMethod.Get, probeUrl);
+        if (!string.IsNullOrEmpty(info.Token))
+        {
+            string credentials = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{info.Username}:{info.Token}"));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+        }
 
         try
         {
-            using SocketsHttpHandler handler = new()
-            {
-                UseProxy = true,
-                Proxy = HttpProxyUsingSystemProxy.Instance,
-                ConnectTimeout = MirrorProbeConnectTimeout,
-            };
-
-            using HttpClient client = new(handler)
-            {
-                Timeout = MirrorProbeRequestTimeout,
-            };
-
-            using HttpRequestMessage request = new(HttpMethod.Get, probeUrl);
-            if (!string.IsNullOrEmpty(info.Token))
-            {
-                string credentials = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{info.Username}:{info.Token}"));
-                request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
-            }
-
-            using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                logger.LogWarning("[Metadata] Probe failed: Url={Url}, StatusCode={StatusCode}", probeUrl, (int)response.StatusCode);
-                return false;
-            }
-
-            logger.LogInformation("[Metadata] Probe succeeded: Url={Url}", probeUrl);
+            using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
             return true;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is HttpRequestException || (ex is OperationCanceledException && !token.IsCancellationRequested))
         {
-            logger.LogWarning(ex, "[Metadata] Probe failed: Url={Url}", probeUrl);
+            // Keep the caller's cancellation distinct from a mirror probe timeout.
+            logger.LogWarning(ex, "Repository mirror probe failed: {Url}", probeUrl);
             return false;
         }
     }
 
-    private ValueResult<bool, ValueDirectory> EnsureRepository(BackgroundActivity.BackgroundActivity activity, string directory, GitRepository info, bool forceInvalid, Action? reportProgress)
+    private GitRepository? TryGetLocalOrigin(string directory)
+    {
+        try
+        {
+            if (Repository.IsValid(directory))
+            {
+                using Repository repository = new(directory);
+                string? source = repository.Network.Remotes["origin"]?.Url;
+                if (Uri.TryCreate(source, UriKind.Absolute, out Uri? url) && IsGitHttpUrl(url))
+                {
+                    return new()
+                    {
+                        Name = MetadataRepositoryName,
+                        HttpsUrl = url,
+                        WebUrl = url,
+                        Type = GitRepositoryType.Public,
+                        Branch = repository.Info.IsHeadDetached ? null : repository.Head.FriendlyName,
+                    };
+                }
+            }
+        }
+        catch (LibGit2SharpException ex)
+        {
+            logger.LogDebug(ex, "Could not read the cached metadata Git URL.");
+        }
+
+        return null;
+    }
+
+    private static bool IsGitHttpUrl(Uri? url)
+    {
+        return url is { IsAbsoluteUri: true, Scheme: "https" or "http", UserInfo.Length: 0 };
+    }
+
+    private ValueResult<bool, ValueDirectory> EnsureRepository(BackgroundActivity.BackgroundActivity activity, string directory, GitRepository info, bool forceInvalid, CancellationToken token)
     {
         // Increase & decrease count in the same method, so that crash in the middle can correctly count as failure.
         RepositoryAffinity.IncreaseFailure(info);
@@ -233,16 +252,6 @@ internal sealed partial class GitRepositoryService : IGitRepositoryService
 
         logger.LogInformation("[Metadata] Checking repository: Directory={Directory}, Exists={Exists}, IsValid={IsValid}, ForceInvalid={ForceInvalid}",
             directory, directoryExists, isRepoValid, forceInvalid);
-
-        string? lastProgressSignature = default;
-        void ReportProgressIfChanged(string signature)
-        {
-            if (!string.Equals(lastProgressSignature, signature, StringComparison.Ordinal))
-            {
-                lastProgressSignature = signature;
-                reportProgress?.Invoke();
-            }
-        }
 
         FetchOptions fetchOptions = new()
         {
@@ -260,22 +269,19 @@ internal sealed partial class GitRepositoryService : IGitRepositoryService
                 {
                     Username = info.Username,
                     Password = info.Token,
-            },
+                },
             OnProgress = output =>
             {
-                ReportProgressIfChanged($"progress:{output}");
                 int idx = output.AsSpan().IndexOfAny("\r\n");
-                activity.Update(taskContext, idx > 0 ? output.Substring(0, idx) : output, false, false, false, false);
-                return true;
+                activity.Update(taskContext, idx > 0 ? output.Substring(0, idx) : output, false, false, true, true, token: token);
+                return !token.IsCancellationRequested;
             },
             OnTransferProgress = progress =>
             {
-                ReportProgressIfChanged($"transfer:{progress.ReceivedObjects}:{progress.TotalObjects}:{progress.ReceivedBytes}");
                 double progressValue = progress.TotalObjects == 0 ? 0 : (double)progress.ReceivedObjects / progress.TotalObjects;
-                activity.Update(taskContext, $"{progress.ReceivedObjects}/{progress.TotalObjects}, {Converters.ToFileSizeString(progress.ReceivedBytes)}", false, false, true, false, progressValue);
-                return true;
+                activity.Update(taskContext, $"{progress.ReceivedObjects}/{progress.TotalObjects}, {Converters.ToFileSizeString(progress.ReceivedBytes)}", false, false, true, false, progressValue, token);
+                return !token.IsCancellationRequested;
             },
-            CertificateCheck = static (cert, valid, host) => true,
         };
 
         if (forceInvalid || !isRepoValid)
@@ -285,7 +291,7 @@ internal sealed partial class GitRepositoryService : IGitRepositoryService
                 ? SH.ServiceGitRepositoryCloneReasonForceInvalid
                 : SH.ServiceGitRepositoryCloneReasonInvalidRepo;
             logger.LogInformation("[Metadata] Cloning repository: Reason={Reason}, Url={Url}", reason, info.HttpsUrl.OriginalString);
-            activity.Update(taskContext, reason, false, false, false, false);
+            activity.Update(taskContext, reason, false, false, true, true, 0, token);
 
             if (directoryExists)
             {
@@ -294,10 +300,10 @@ internal sealed partial class GitRepositoryService : IGitRepositoryService
                 Directory.Delete(directory, true);
             }
 
-            ReportProgressIfChanged("clone:start");
             Repository.AdvancedClone(info.HttpsUrl.OriginalString, directory, new(fetchOptions)
             {
                 Checkout = true,
+                BranchName = info.Branch,
             });
 
             logger.LogInformation("[Metadata] Clone completed successfully");
@@ -306,7 +312,7 @@ internal sealed partial class GitRepositoryService : IGitRepositoryService
         {
             // Debug: Log that we're updating
             logger.LogInformation("[Metadata] Updating existing repository");
-            activity.Update(taskContext, SH.ServiceGitRepositoryUpdatingExisting, false, false, false, false);
+            activity.Update(taskContext, SH.ServiceGitRepositoryUpdatingExisting, false, false, true, true, 0, token);
 
             // We need to ensure local repo is up to date
             using (Repository repo = new(directory))
@@ -328,14 +334,15 @@ internal sealed partial class GitRepositoryService : IGitRepositoryService
                 repo.Network.Remotes.Update("origin", remote => remote.Url = info.HttpsUrl.OriginalString);
                 repo.RemoveUntrackedFiles();
                 fetchOptions.UpdateFetchHead = false;
-                ReportProgressIfChanged("fetch:start");
-                Commands.Fetch(repo, "origin", Array.Empty<string>(), fetchOptions, default);
+                string branch = info.Branch ?? (repo.Info.IsHeadDetached ? "main" : repo.Head.FriendlyName);
+                Commands.Fetch(repo, "origin",
+                    new[] { $"+refs/heads/{branch}:refs/remotes/origin/{branch}" }, fetchOptions, default);
 
                 // Manually patch .git/shallow file
                 File.WriteAllText(Path.Combine(directory, ".git", "shallow"), string.Join("", repo.Branches.Where(static branch => branch.IsRemote).Select(static branch => $"{branch.Tip.Sha}\n")));
 
-                Branch remoteBranch = repo.Branches["origin/main"];
-                Branch localBranch = repo.Branches["main"] ?? repo.CreateBranch("main", remoteBranch.Tip);
+                Branch remoteBranch = repo.Branches[$"origin/{branch}"];
+                Branch localBranch = repo.Branches[branch] ?? repo.CreateBranch(branch, remoteBranch.Tip);
                 repo.Branches.Update(localBranch, b => b.TrackedBranch = remoteBranch.CanonicalName);
                 Commands.Checkout(repo, localBranch);
                 repo.Reset(ResetMode.Hard, remoteBranch.Tip);
@@ -345,6 +352,7 @@ internal sealed partial class GitRepositoryService : IGitRepositoryService
             logger.LogInformation("[Metadata] Update completed successfully");
         }
 
+        token.ThrowIfCancellationRequested();
         RepositoryAffinity.DecreaseFailure(info);
         return new(true, directory);
     }
@@ -358,5 +366,4 @@ internal sealed partial class GitRepositoryService : IGitRepositoryService
             _ => backgroundActivityOptions.Default,
         };
     }
-
 }

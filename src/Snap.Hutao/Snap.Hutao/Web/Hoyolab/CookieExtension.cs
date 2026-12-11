@@ -72,8 +72,8 @@ internal static class CookieExtension
             }
 
             cookie = tokenKey == Cookie.LTOKEN_V2
-                ? Cookie.FromLToken(accountId, mid, token, false)
-                : Cookie.FromCookieToken(accountId, mid, token, false);
+                ? Cookie.FromLToken(accountId, mid, token)
+                : Cookie.FromCookieToken(accountId, mid, token);
             return true;
         }
 

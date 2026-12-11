@@ -25,7 +25,7 @@ internal sealed partial class UpdateService : IUpdateService
 
     public string? UpdateInfo { get; set; }
 
-    public async ValueTask<CheckUpdateResult> CheckUpdateAsync(CancellationToken token = default)
+    public async ValueTask<CheckUpdateResult> CheckUpdateAsync(CancellationToken token = default, bool notifyFailure = true)
     {
         using (IServiceScope scope = serviceProvider.CreateScope())
         {
@@ -59,6 +59,17 @@ internal sealed partial class UpdateService : IUpdateService
                 {
                     checkUpdateResult.Kind = CheckUpdateResultKind.VersionApiInvalidSha256;
                 }
+                return checkUpdateResult;
+            }
+            catch (Exception ex) when (ex is HttpRequestException || (ex is OperationCanceledException && !token.IsCancellationRequested))
+            {
+                // Match the upstream startup retry path for our GitHub release source.
+                checkUpdateResult.Kind = CheckUpdateResultKind.VersionApiInvalidResponse;
+                if (notifyFailure)
+                {
+                    scope.ServiceProvider.GetRequiredService<IMessenger>().Send(InfoBarMessage.Error(ex));
+                }
+
                 return checkUpdateResult;
             }
             finally

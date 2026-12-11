@@ -5,10 +5,9 @@ Extra:{ "Namespace": "Snap.Hutao.Web.Endpoint.Hoyolab" }
 "string AccountCreateEmailCaptchaByActionTicket()",,https://sg-public-api.hoyoverse.com/account/ma-verifier/api/createEmailCaptchaByActionTicket,
 "string AccountCreateLoginCaptcha()",https://passport-api.mihoyo.com/account/ma-cn-verifier/verifier/createLoginCaptcha,
 "string AccountCreateQrLogin()",https://passport-api.mihoyo.com/account/ma-cn-passport/app/createQRLogin,
-"string AccountGetActionTicketInfo()",,https://sg-public-api.hoyoverse.com/account/ma-verifier/api/getActionTicketInfo,
-"string AccountGetCookieTokenBySToken()",,https://api-account-os.hoyoverse.com/account/auth/api/getCookieAccountInfoBySToken
 "string AccountExchangeToken()",https://passport-api.mihoyo.com/account/ma-cn-session/app/exchange,
-"string AccountGetLTokenBySToken()",,https://api-account-os.hoyoverse.com/account/auth/api/getLTokenBySToken
+"string AccountGetActionTicketInfo()",,https://sg-public-api.hoyoverse.com/account/ma-verifier/api/getActionTicketInfo,
+"string AccountGetTokenBySToken()",,https://sg-public-api.hoyoverse.com/account/ma-passport/token/getBySToken
 "string AccountGetSTokenByGameToken()",https://passport-api.mihoyo.com/account/ma-cn-session/app/getTokenByGameToken,
 "string AccountGetSTokenByOldToken()",https://passport-api.mihoyo.com/account/ma-cn-session/app/getTokenBySToken,
 "string AccountLoginByMobileCaptcha()",https://passport-api.mihoyo.com/account/ma-cn-passport/app/loginByMobileCaptcha,

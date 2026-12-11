@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <Compile Include="..\Snap.Hutao\Web\Hoyolab\Passport\PassportTokenExchange.cs" Link="RuntimeBehavior\PassportTokenExchange.cs" />
+    <Compile Include="..\Snap.Hutao\Service\Metadata\MetadataFileStrategy.cs" Link="Metadata\MetadataFileStrategy.cs" />
   </ItemGroup>
 
   <ItemGroup>
