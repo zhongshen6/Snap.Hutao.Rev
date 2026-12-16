@@ -92,7 +92,9 @@ if (Test-Path -LiteralPath $DestinationDirectory) {
 
 $extractDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("OpenHoYoShade-" + [guid]::NewGuid().ToString('N'))
 try {
-    Expand-Archive -LiteralPath $archive.FullName -DestinationPath $extractDirectory -Force
+    # A fresh directory only needs the two-argument overload available in Windows PowerShell 5.1.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($archive.FullName, $extractDirectory)
     $library = Get-ChildItem -LiteralPath $extractDirectory -Filter 'ReShade64.dll' -File -Recurse | Select-Object -First 1
     if ($null -eq $library) {
         throw "OpenHoYoShade package '$($archive.Name)' does not contain ReShade64.dll."
